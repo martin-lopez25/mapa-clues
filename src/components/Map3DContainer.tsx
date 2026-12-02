@@ -76,6 +76,7 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
   const selectedUnitMarkerRef = useRef<maplibregl.Marker | null>(null);
   const geoJsonCacheRef = useRef<Map<string, any>>(new Map());
   const entityFilterRequestRef = useRef(0);
+  const cameraFilterSignatureRef = useRef<string | null>(null);
   const osmSceneControllerRef = useRef<OsmSceneController | null>(null);
   const neonModeRef = useRef(false);
   const mapStyleSwitcherRef = useRef<((useNeonStyle: boolean) => void) | null>(null);
@@ -370,6 +371,11 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
     const map = mapRef.current;
     if (!map) return;
     const requestId = ++entityFilterRequestRef.current;
+    const filterSignature = JSON.stringify([
+      [...entidadesSeleccionadas].sort(),
+      [...municipiosSeleccionados].sort()
+    ]);
+    const shouldReframe = cameraFilterSignatureRef.current !== filterSignature;
     const groups = [
       { sourceId: 'clues-primer-nivel-source', file: 'primer_nivel' },
       { sourceId: 'clues-segundo-nivel-source', file: 'segundo_nivel' },
@@ -383,13 +389,16 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
         source?.setData(`${import.meta.env.BASE_URL}data/clues_json_por_nivel/clues_${file}.json`);
       });
       if (allClueCountsRef.current) setClueCounts(allClueCountsRef.current);
-      map.flyTo({
-        center: [-102.5528, 23.6345],
-        zoom: 5.4,
-        pitch: is3DMode ? 68 : 0,
-        bearing: is3DMode ? -20 : 0,
-        duration: 1100
-      });
+      if (shouldReframe) {
+        map.flyTo({
+          center: [-102.5528, 23.6345],
+          zoom: 5.4,
+          pitch: is3DMode ? 68 : 0,
+          bearing: is3DMode ? -20 : 0,
+          duration: 1100
+        });
+      }
+      cameraFilterSignatureRef.current = filterSignature;
       return;
     }
 
@@ -445,7 +454,7 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
         });
       });
       setClueCounts(filteredCounts);
-      if (coordinates.length > 0) {
+      if (shouldReframe && coordinates.length > 0) {
         const selectedEntities = Array.from(new Set(entidadesSeleccionadas.map(normalizeMapEntity)));
         if (selectedEntities.length === 1 && municipiosSeleccionados.length === 0) {
           const median = (values: number[]) => {
@@ -469,6 +478,7 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
           });
         }
       }
+      cameraFilterSignatureRef.current = filterSignature;
     }).catch((error: unknown) => console.error('Error aplicando filtro por entidades:', error));
   }, [entidadesSeleccionadas, municipiosSeleccionados, mapStyleRevision]);
 
