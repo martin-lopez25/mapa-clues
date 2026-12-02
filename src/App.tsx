@@ -13,6 +13,28 @@ const normalizeEntity = (entity: string) => {
   return aliases[normalized] ?? normalized;
 };
 
+interface StaticCluesFilters {
+  entidades: string[];
+  municipiosPorEntidad: Record<string, string[]>;
+}
+
+let staticCluesFiltersPromise: Promise<StaticCluesFilters> | null = null;
+
+function loadStaticCluesFilters(): Promise<StaticCluesFilters> {
+  if (!staticCluesFiltersPromise) {
+    staticCluesFiltersPromise = fetch(`${import.meta.env.BASE_URL}data/clues-filters.json`)
+      .then((response) => {
+        if (!response.ok) throw new Error(`No se pudieron cargar los filtros estáticos (${response.status}).`);
+        return response.json() as Promise<StaticCluesFilters>;
+      })
+      .catch((error: unknown) => {
+        staticCluesFiltersPromise = null;
+        throw error;
+      });
+  }
+  return staticCluesFiltersPromise;
+}
+
 export default function App() {
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -43,7 +65,15 @@ export default function App() {
       .then((data: { entidades?: string[] }) => {
         if (active) setEntidades(data.entidades ?? []);
       })
-      .catch((error: unknown) => console.error('Error cargando entidades:', error));
+      .catch(async (error: unknown) => {
+        console.error('Error cargando entidades desde API:', error);
+        try {
+          const filters = await loadStaticCluesFilters();
+          if (active) setEntidades(filters.entidades);
+        } catch (staticError) {
+          console.error('Error cargando entidades estáticas:', staticError);
+        }
+      });
 
     return () => {
       active = false;
@@ -70,9 +100,21 @@ export default function App() {
       .then((data: { municipios?: string[] }) => {
         if (active) setMunicipios(data.municipios ?? []);
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         console.error('Error cargando municipios:', error);
-        if (active) setMunicipios([]);
+        try {
+          const filters = await loadStaticCluesFilters();
+          const selectedEntities = new Set(entidadesSeleccionadas.map(normalizeEntity));
+          const availableMunicipalities = Object.entries(filters.municipiosPorEntidad)
+            .filter(([entidad]) => selectedEntities.has(normalizeEntity(entidad)))
+            .flatMap(([, available]) => available);
+          if (active) {
+            setMunicipios(Array.from(new Set(availableMunicipalities)).sort((first, second) => first.localeCompare(second, 'es-MX')));
+          }
+        } catch (staticError) {
+          console.error('Error cargando municipios estáticos:', staticError);
+          if (active) setMunicipios([]);
+        }
       });
 
     return () => {

@@ -3,6 +3,7 @@ build/
 dist/
 public/data/clues-search-index.json
 public/data/clues-summary.json
+public/data/clues-filters.json
 coverage/
 .DS_Store
 *.log

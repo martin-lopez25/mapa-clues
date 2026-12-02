@@ -14,6 +14,13 @@ const groups = [
 
 const summary = { total: 0, primerNivel: 0, segundoNivel: 0, tercerNivel: 0, otros: 0 };
 const searchIndex = [];
+const municipalitiesByEntity = new Map();
+
+function normalizeEntity(value) {
+  const normalized = value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+  const aliases = { HRAES: 'CHIAPAS', IMIEM: 'MEXICO' };
+  return aliases[normalized] ?? normalized;
+}
 
 for (const group of groups) {
   const contents = await readFile(path.join(dataDirectory, group.file), 'utf-8');
@@ -24,6 +31,13 @@ for (const group of groups) {
   for (const feature of collection.features) {
     const properties = feature.properties ?? {};
     const [longitude, latitude] = feature.geometry.coordinates;
+    const entity = normalizeEntity(String(properties.entidad ?? ''));
+    const municipality = String(properties.municipio ?? '').trim();
+    if (entity && municipality) {
+      if (!municipalitiesByEntity.has(entity)) municipalitiesByEntity.set(entity, new Set());
+      municipalitiesByEntity.get(entity).add(municipality);
+    }
+
     searchIndex.push({
       clues: String(properties.clues_imb ?? ''),
       nombre_unidad: String(properties.nombre_de_la_unidad ?? ''),
@@ -45,4 +59,12 @@ for (const group of groups) {
 
 await writeFile(path.join(outputDirectory, 'clues-search-index.json'), JSON.stringify(searchIndex));
 await writeFile(path.join(outputDirectory, 'clues-summary.json'), JSON.stringify(summary));
+const filters = {
+  entidades: Array.from(municipalitiesByEntity.keys()).sort((a, b) => a.localeCompare(b, 'es-MX')),
+  municipiosPorEntidad: Object.fromEntries(Array.from(municipalitiesByEntity, ([entity, municipalities]) => [
+    entity,
+    Array.from(municipalities).sort((a, b) => a.localeCompare(b, 'es-MX'))
+  ]))
+};
+await writeFile(path.join(outputDirectory, 'clues-filters.json'), JSON.stringify(filters));
 console.log(`GitHub Pages data generated: ${summary.total} CLUES`);
