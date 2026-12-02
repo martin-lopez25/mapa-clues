@@ -103,6 +103,16 @@ export default function App() {
     setSelectedUnit(unidad);
   }, []);
 
+  const handleClearSelection = useCallback(() => {
+    setSelectedUnit(null);
+    setDetailModalUnit(null);
+  }, []);
+
+  const handleSetActiveTab = useCallback((tab: 'todos' | 'cercanas') => {
+    setActiveTab(tab);
+    handleClearSelection();
+  }, [handleClearSelection]);
+
   const handleOpenUnitDetails = useCallback((unidad: UnidadMedica) => {
     setSelectedUnit(unidad);
     setDetailModalUnit(unidad);
@@ -259,7 +269,7 @@ export default function App() {
         setUserLocation(coords);
         setGpsStatus('obtenido');
         setIsLocating(false);
-        setActiveTab('cercanas');
+        handleSetActiveTab('cercanas');
       },
       (error) => {
         setIsLocating(false);
@@ -286,7 +296,7 @@ export default function App() {
         onLocateUser={handleLocateUser}
         isLocating={isLocating}
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={handleSetActiveTab}
         hasUserLocation={!!userLocation}
         startGlobeIntro={!globeIntroComplete}
         onGlobeIntroComplete={handleGlobeIntroComplete}
@@ -299,6 +309,7 @@ export default function App() {
             entidadesSeleccionadas={entidadesSeleccionadas}
             municipiosSeleccionados={municipiosSeleccionados}
             selectedUnit={selectedUnit}
+            onClearSelection={handleClearSelection}
             onSelectUnit={handleOpenUnitDetails}
             onSelectMapUnit={handleSelectUnit}
             searchLocation={searchLocation}
@@ -330,7 +341,7 @@ export default function App() {
       {detailModalUnit && (
         <UnitDetailModal
           unidad={detailModalUnit}
-          onClose={() => setDetailModalUnit(null)}
+          onClose={handleClearSelection}
           onLocateOnMap={(unidad) => {
             setSelectedUnit(unidad);
           }}

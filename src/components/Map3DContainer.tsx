@@ -50,6 +50,7 @@ interface Map3DContainerProps {
   entidadesSeleccionadas: string[];
   municipiosSeleccionados: string[];
   selectedUnit: UnidadMedica | null;
+  onClearSelection: () => void;
   onSelectUnit: (unidad: UnidadMedica) => void;
   onSelectMapUnit: (unidad: UnidadMedica) => void;
   searchLocation: MapSearchLocation | null;
@@ -63,6 +64,7 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
   entidadesSeleccionadas,
   municipiosSeleccionados,
   selectedUnit,
+  onClearSelection,
   onSelectUnit,
   onSelectMapUnit,
   searchLocation,
@@ -509,9 +511,22 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
 
     const popupContent = document.createElement('div');
     popupContent.className = 'unit-map-popup';
+    const popupHeader = document.createElement('div');
+    popupHeader.className = 'unit-map-popup__header';
     const level = document.createElement('span');
     level.className = 'unit-map-popup__level';
     level.textContent = selectedUnit.nivel_atencion;
+    const clearSelection = document.createElement('button');
+    clearSelection.type = 'button';
+    clearSelection.className = 'unit-map-popup__close';
+    clearSelection.setAttribute('aria-label', 'Deseleccionar unidad');
+    clearSelection.title = 'Deseleccionar unidad';
+    clearSelection.textContent = '×';
+    clearSelection.addEventListener('click', (event) => {
+      event.stopPropagation();
+      onClearSelection();
+    });
+    popupHeader.append(level, clearSelection);
     const name = document.createElement('strong');
     name.className = 'unit-map-popup__name';
     name.textContent = selectedUnit.nombre_unidad;
@@ -525,7 +540,7 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
       event.stopPropagation();
       onSelectUnit(selectedUnit);
     });
-    popupContent.append(level, name, clues, openDetails);
+    popupContent.append(popupHeader, name, clues, openDetails);
 
     const marker = new maplibregl.Marker({ element: markerElement, anchor: 'bottom' })
       .setLngLat([selectedUnit.longitud, selectedUnit.latitud])
@@ -533,7 +548,7 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
       .addTo(map);
     selectedUnitMarkerRef.current = marker;
     marker.togglePopup();
-  }, [selectedUnit, onSelectUnit, mapStyleRevision]);
+  }, [selectedUnit, onClearSelection, onSelectUnit, mapStyleRevision]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -594,6 +609,7 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
   const toggle3DMode = () => {
     const map = mapRef.current;
     if (!map) return;
+    onClearSelection();
 
     if (is3DMode) {
       // Pasar a vista superior 2D
@@ -618,6 +634,7 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
   const cycleTilt = () => {
     const map = mapRef.current;
     if (!map) return;
+    onClearSelection();
 
     const nextPitch = currentPitch === 68 ? 0 : 68;
     map.easeTo({ pitch: nextPitch, duration: 600 });
@@ -675,6 +692,7 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
 
   const toggleNeonMode = () => {
     const nextMode = !neonModeRef.current;
+    onClearSelection();
     neonModeRef.current = nextMode;
     setIsNeonMode(nextMode);
     mapStyleSwitcherRef.current?.(nextMode);
