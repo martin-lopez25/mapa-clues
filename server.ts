@@ -45,6 +45,12 @@ let lastGeocodeRequestAt = 0;
 const normalizeSearchText = (value: string) =>
   value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
+const normalizeEntityName = (value: string) => {
+  const normalized = normalizeSearchText(value).toUpperCase();
+  const aliases: Record<string, string> = { HRAES: 'CHIAPAS', IMIEM: 'MEXICO' };
+  return aliases[normalized] ?? normalized;
+};
+
 function loadCluesCatalog(): Promise<UnidadMedica[]> {
   if (!cluesCatalogPromise) {
     cluesCatalogPromise = Promise.all(
@@ -73,7 +79,7 @@ function loadCluesCatalog(): Promise<UnidadMedica[]> {
         direccion: String(properties.direccion ?? properties.domicilio ?? properties.localidad ?? ''),
         localidad: String(properties.localidad ?? ''),
         municipio: String(properties.municipio ?? ''),
-        entidad: String(properties.entidad ?? ''),
+        entidad: normalizeEntityName(String(properties.entidad ?? '')),
         codigo_postal: String(properties.codigo_postal ?? properties.cp ?? ''),
         latitud: feature.geometry.coordinates[1],
         longitud: feature.geometry.coordinates[0],
@@ -252,6 +258,41 @@ async function startServer() {
     }
   });
 
+  app.get('/api/clues/entidades', async (_req: Request, res: Response) => {
+    try {
+      const catalogo = await loadCluesCatalog();
+      const entidades = Array.from(new Set(catalogo.map((unidad) => unidad.entidad).filter(Boolean)))
+        .sort((a, b) => a.localeCompare(b, 'es-MX'));
+      res.json({ entidades });
+    } catch (error) {
+      console.error('Error obteniendo entidades CLUES:', error);
+      res.status(500).json({ error: 'No se pudo consultar la lista de entidades.' });
+    }
+  });
+
+  app.get('/api/clues/municipios', async (req: Request, res: Response) => {
+    try {
+      const requestedEntities = (Array.isArray(req.query.entidad) ? req.query.entidad : [req.query.entidad])
+        .filter((entity): entity is string => typeof entity === 'string')
+        .map(normalizeEntityName);
+      if (requestedEntities.length === 0) {
+        res.json({ municipios: [] });
+        return;
+      }
+
+      const catalogo = await loadCluesCatalog();
+      const municipios = Array.from(new Set(catalogo
+        .filter((unidad) => requestedEntities.includes(normalizeEntityName(unidad.entidad)))
+        .map((unidad) => unidad.municipio.trim())
+        .filter(Boolean)))
+        .sort((a, b) => a.localeCompare(b, 'es-MX'));
+      res.json({ municipios });
+    } catch (error) {
+      console.error('Error obteniendo municipios CLUES:', error);
+      res.status(500).json({ error: 'No se pudo consultar la lista de municipios.' });
+    }
+  });
+
   app.get('/api/clues', async (req: Request, res: Response) => {
     const query = typeof req.query.buscar === 'string' ? normalizeSearchText(req.query.buscar.trim()) : '';
     if (!query) {
@@ -260,7 +301,19 @@ async function startServer() {
     }
 
     try {
-      const catalogo = await loadCluesCatalog();
+      let catalogo = await loadCluesCatalog();
+      const selectedEntities = (Array.isArray(req.query.entidad) ? req.query.entidad : [req.query.entidad])
+        .filter((entity): entity is string => typeof entity === 'string')
+        .map(normalizeSearchText);
+      if (selectedEntities.length > 0) {
+        catalogo = catalogo.filter((unidad) => selectedEntities.includes(normalizeSearchText(unidad.entidad)));
+      }
+      const selectedMunicipios = (Array.isArray(req.query.municipio) ? req.query.municipio : [req.query.municipio])
+        .filter((municipio): municipio is string => typeof municipio === 'string')
+        .map(normalizeSearchText);
+      if (selectedMunicipios.length > 0) {
+        catalogo = catalogo.filter((unidad) => selectedMunicipios.includes(normalizeSearchText(unidad.municipio)));
+      }
       const searchableText = (unidad: UnidadMedica) => normalizeSearchText([
         unidad.clues,
         unidad.nombre_unidad,
@@ -268,9 +321,7 @@ async function startServer() {
         unidad.tipo_unidad,
         unidad.direccion,
         unidad.codigo_postal,
-        unidad.localidad,
-        unidad.municipio,
-        unidad.entidad
+        unidad.localidad
       ].join(' '));
       const queryTokens = query.split(/\s+/).filter(Boolean);
       const knownTokens = queryTokens.filter((token) =>
@@ -317,7 +368,19 @@ async function startServer() {
       : 30;
 
     try {
-      const catalogo = await loadCluesCatalog();
+      const requestedEntities = (Array.isArray(req.query.entidad) ? req.query.entidad : [req.query.entidad])
+        .filter((entity): entity is string => typeof entity === 'string')
+        .map(normalizeSearchText);
+      const catalogoCompleto = await loadCluesCatalog();
+      const catalogo = requestedEntities.length > 0
+        ? catalogoCompleto.filter((unidad) => requestedEntities.includes(normalizeSearchText(unidad.entidad)))
+        : catalogoCompleto;
+      const requestedMunicipios = (Array.isArray(req.query.municipio) ? req.query.municipio : [req.query.municipio])
+        .filter((municipio): municipio is string => typeof municipio === 'string')
+        .map(normalizeSearchText);
+      const catalogoFiltrado = requestedMunicipios.length > 0
+        ? catalogo.filter((unidad) => requestedMunicipios.includes(normalizeSearchText(unidad.municipio)))
+        : catalogo;
       const searchableText = (unidad: UnidadMedica) => normalizeSearchText([
         unidad.clues,
         unidad.nombre_unidad,
@@ -325,12 +388,10 @@ async function startServer() {
         unidad.tipo_unidad,
         unidad.direccion,
         unidad.codigo_postal,
-        unidad.localidad,
-        unidad.municipio,
-        unidad.entidad
+        unidad.localidad
       ].join(' '));
 
-      const exactMatches = catalogo.filter((unidad) => [
+      const exactMatches = catalogoFiltrado.filter((unidad) => [
         unidad.clues,
         unidad.nombre_unidad,
         unidad.nombre_comercial ?? ''
@@ -339,14 +400,33 @@ async function startServer() {
       if (exactMatches.length > 0 || looksLikeClues) {
         const matches = exactMatches.length > 0
           ? exactMatches
-          : catalogo.filter((unidad) => normalizeSearchText(unidad.clues).includes(query));
+          : catalogoFiltrado.filter((unidad) => normalizeSearchText(unidad.clues).includes(query));
         res.json({ tipo: 'unidades', origen: null, total: matches.length, unidades: matches.slice(0, limit) });
+        return;
+      }
+
+      const queryTokens = query.split(/\s+/).filter(Boolean);
+      const knownTokens = queryTokens.filter((token) =>
+        catalogoFiltrado.some((unidad) => searchableText(unidad).includes(token))
+      );
+      const tokensToMatch = knownTokens.length > 0 ? knownTokens : queryTokens;
+      const matches = catalogoFiltrado.filter((unidad) => {
+        const text = searchableText(unidad);
+        return tokensToMatch.every((token) => text.includes(token));
+      });
+      if (matches.length > 0) {
+        res.json({ tipo: 'unidades', origen: null, total: matches.length, unidades: matches.slice(0, limit) });
+        return;
+      }
+
+      if (requestedEntities.length > 0 || requestedMunicipios.length > 0) {
+        res.json({ tipo: 'unidades', origen: null, total: 0, unidades: [] });
         return;
       }
 
       const origin = await geocodePlace(rawQuery);
       if (origin) {
-        const near = catalogo
+        const near = catalogoFiltrado
           .filter((unidad): unidad is UnidadMedica & { latitud: number; longitud: number } =>
             unidad.latitud !== null && unidad.longitud !== null)
           .map((unidad) => {
@@ -374,15 +454,6 @@ async function startServer() {
         return;
       }
 
-      const queryTokens = query.split(/\s+/).filter(Boolean);
-      const knownTokens = queryTokens.filter((token) =>
-        catalogo.some((unidad) => searchableText(unidad).includes(token))
-      );
-      const tokensToMatch = knownTokens.length > 0 ? knownTokens : queryTokens;
-      const matches = catalogo.filter((unidad) => {
-        const text = searchableText(unidad);
-        return tokensToMatch.every((token) => text.includes(token));
-      });
       res.json({ tipo: 'unidades', origen: null, total: matches.length, unidades: matches.slice(0, limit) });
     } catch (error) {
       console.error('Error buscando ubicación y CLUES cercanas:', error);
@@ -398,6 +469,12 @@ async function startServer() {
       const lon = parseFloat(req.query.longitud as string);
       const limite = req.query.limite ? parseInt(req.query.limite as string, 10) : 20;
       const radioKm = req.query.radioKm ? parseFloat(req.query.radioKm as string) : null;
+      const requestedEntities = (Array.isArray(req.query.entidad) ? req.query.entidad : [req.query.entidad])
+        .filter((entity): entity is string => typeof entity === 'string')
+        .map(normalizeSearchText);
+      const requestedMunicipios = (Array.isArray(req.query.municipio) ? req.query.municipio : [req.query.municipio])
+        .filter((municipio): municipio is string => typeof municipio === 'string')
+        .map(normalizeSearchText);
 
       if (isNaN(lat) || isNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
         res.status(400).json({
@@ -408,6 +485,10 @@ async function startServer() {
 
       // Filtrar solo unidades con coordenadas válidas confirmadas
       const unidadesConGps = UNIDADES_MEDICAS_DATA.filter(
+        (u) => requestedEntities.length === 0 || requestedEntities.includes(normalizeSearchText(u.entidad))
+      ).filter(
+        (u) => requestedMunicipios.length === 0 || requestedMunicipios.includes(normalizeSearchText(u.municipio))
+      ).filter(
         (u): u is UnidadMedica & { latitud: number; longitud: number } =>
           u.latitud !== null && u.longitud !== null
       );

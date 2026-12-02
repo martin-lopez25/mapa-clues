@@ -6,6 +6,11 @@ export interface CluesSearchResult {
   origen: MapSearchLocation | null;
 }
 
+export interface CluesSearchFilters {
+  entidades?: string[];
+  municipios?: string[];
+}
+
 type PhotonResponse = {
   features?: Array<{
     geometry?: { coordinates?: unknown };
@@ -47,10 +52,14 @@ function unitSearchText(unit: UnidadMedica): string {
     unit.tipo_unidad,
     unit.direccion,
     unit.codigo_postal,
-    unit.localidad,
-    unit.municipio,
-    unit.entidad
+    unit.localidad
   ].join(' '));
+}
+
+function normalizeEntity(value: string): string {
+  const normalized = normalize(value);
+  const aliases: Record<string, string> = { hraes: 'chiapas', imiem: 'mexico' };
+  return aliases[normalized] ?? normalized;
 }
 
 async function geocodePlace(query: string): Promise<MapSearchLocation | null> {
@@ -102,9 +111,15 @@ async function geocodePlace(query: string): Promise<MapSearchLocation | null> {
   return request;
 }
 
-export async function searchStaticClues(query: string): Promise<CluesSearchResult> {
+export async function searchStaticClues(query: string, filters: CluesSearchFilters = {}): Promise<CluesSearchResult> {
   const normalizedQuery = normalize(query);
-  const catalog = await loadCatalog();
+  const allUnits = await loadCatalog();
+  const selectedEntities = filters.entidades?.map(normalizeEntity) ?? [];
+  const selectedMunicipios = filters.municipios?.map(normalize) ?? [];
+  const catalog = allUnits.filter((unit) =>
+    (selectedEntities.length === 0 || selectedEntities.includes(normalizeEntity(unit.entidad))) &&
+    (selectedMunicipios.length === 0 || selectedMunicipios.includes(normalize(unit.municipio)))
+  );
   const exactMatches = catalog.filter((unit) => unitSearchText(unit).includes(normalizedQuery));
   const looksLikeClues = /^(?=.*\d)[a-z0-9-]{7,}$/i.test(query.replace(/\s/g, ''));
 
@@ -113,6 +128,10 @@ export async function searchStaticClues(query: string): Promise<CluesSearchResul
       ? exactMatches
       : catalog.filter((unit) => normalize(unit.clues).includes(normalizedQuery));
     return { unidades: units.slice(0, MAX_RESULTS), origen: null };
+  }
+
+  if (selectedEntities.length > 0 || selectedMunicipios.length > 0) {
+    return { unidades: [], origen: null };
   }
 
   const origin = await geocodePlace(query);

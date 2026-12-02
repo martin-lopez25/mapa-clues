@@ -9,6 +9,11 @@ import { Navigation, Compass, Maximize2, Sparkles, Building2 } from 'lucide-reac
 
 const NEON_MAP_STYLE = 'https://tiles.openfreemap.org/styles/dark';
 const NORMAL_MAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const normalizeMapEntity = (entity: unknown) => {
+  const normalized = String(entity ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+  const aliases: Record<string, string> = { HRAES: 'CHIAPAS', IMIEM: 'MEXICO' };
+  return aliases[normalized] ?? normalized;
+};
 
 function createClueMarkerImage(color: string): ImageData {
   const canvas = document.createElement('canvas');
@@ -42,6 +47,8 @@ function createClueMarkerImage(color: string): ImageData {
 
 interface Map3DContainerProps {
   unidades: UnidadMedica[];
+  entidadesSeleccionadas: string[];
+  municipiosSeleccionados: string[];
   selectedUnit: UnidadMedica | null;
   onSelectUnit: (unidad: UnidadMedica) => void;
   onSelectMapUnit: (unidad: UnidadMedica) => void;
@@ -53,6 +60,8 @@ interface Map3DContainerProps {
 
 export const Map3DContainer: React.FC<Map3DContainerProps> = ({
   unidades,
+  entidadesSeleccionadas,
+  municipiosSeleccionados,
   selectedUnit,
   onSelectUnit,
   onSelectMapUnit,
@@ -65,11 +74,14 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const userMarkerRef = useRef<maplibregl.Marker | null>(null);
   const selectedUnitMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const geoJsonCacheRef = useRef<Map<string, any>>(new Map());
+  const entityFilterRequestRef = useRef(0);
   const osmSceneControllerRef = useRef<OsmSceneController | null>(null);
   const neonModeRef = useRef(false);
   const mapStyleSwitcherRef = useRef<((useNeonStyle: boolean) => void) | null>(null);
   const [mapStyleRevision, setMapStyleRevision] = useState(0);
   const [clueCounts, setClueCounts] = useState({ total: 0, primerNivel: 0, segundoNivel: 0, tercerNivel: 0, otros: 0 });
+  const allClueCountsRef = useRef<typeof clueCounts | null>(null);
   const [osmSceneStatus, setOsmSceneStatus] = useState<OsmSceneStatus>({
     phase: 'overview',
     buildings: 0,
@@ -92,12 +104,20 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
         if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
           throw new Error('El endpoint API no está disponible.');
         }
-        if (active) setClueCounts(await response.json());
+        const counts = await response.json();
+        if (active) {
+          allClueCountsRef.current = counts;
+          setClueCounts(counts);
+        }
       } catch {
         try {
           const response = await fetch(`${import.meta.env.BASE_URL}data/clues-summary.json`);
           if (!response.ok) throw new Error(`No se pudo cargar el resumen estático: ${response.status}`);
-          if (active) setClueCounts(await response.json());
+          const counts = await response.json();
+          if (active) {
+            allClueCountsRef.current = counts;
+            setClueCounts(counts);
+          }
         } catch (error) {
           console.error('Error cargando conteos CLUES:', error);
         }
@@ -303,15 +323,11 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
       neonModeRef.current = useNeonStyle;
       if (mapDisposed || !map.isStyleLoaded() || appliedNeonStyle === useNeonStyle) return;
 
-      const currentCenter = map.getCenter();
-      const needsUrbanZoom = useNeonStyle && map.getZoom() < 15;
       const view = {
-        center: needsUrbanZoom && map.getZoom() < 8
-          ? maplibregl.LngLat.convert([-99.1517, 19.4128])
-          : currentCenter,
-        zoom: needsUrbanZoom ? 15.2 : map.getZoom(),
-        pitch: useNeonStyle ? (is3DMode ? 68 : map.getPitch()) : map.getPitch(),
-        bearing: useNeonStyle ? (is3DMode ? -20 : map.getBearing()) : map.getBearing()
+        center: map.getCenter(),
+        zoom: map.getZoom(),
+        pitch: map.getPitch(),
+        bearing: map.getBearing()
       };
       osmSceneController?.dispose();
       osmSceneController = null;
@@ -330,7 +346,11 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
     };
     mapStyleSwitcherRef.current = applyMapStyle;
 
-    map.once('load', initializeLayers);
+    const handleMapLoad = () => {
+      initializeLayers();
+      setMapStyleRevision((revision) => revision + 1);
+    };
+    map.once('load', handleMapLoad);
 
     mapRef.current = map;
 
@@ -340,11 +360,117 @@ export const Map3DContainer: React.FC<Map3DContainerProps> = ({
       osmSceneController?.dispose();
       osmSceneControllerRef.current = null;
       mapStyleSwitcherRef.current = null;
-      map.off('load', initializeLayers);
+      map.off('load', handleMapLoad);
       map.remove();
       mapRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const requestId = ++entityFilterRequestRef.current;
+    const groups = [
+      { sourceId: 'clues-primer-nivel-source', file: 'primer_nivel' },
+      { sourceId: 'clues-segundo-nivel-source', file: 'segundo_nivel' },
+      { sourceId: 'clues-tercer-nivel-source', file: 'tercer_nivel' },
+      { sourceId: 'clues-otros-source', file: 'no_aplica' }
+    ];
+
+    if (entidadesSeleccionadas.length === 0) {
+      groups.forEach(({ sourceId, file }) => {
+        const source = map.getSource(sourceId) as maplibregl.GeoJSONSource | undefined;
+        source?.setData(`${import.meta.env.BASE_URL}data/clues_json_por_nivel/clues_${file}.json`);
+      });
+      if (allClueCountsRef.current) setClueCounts(allClueCountsRef.current);
+      map.flyTo({
+        center: [-102.5528, 23.6345],
+        zoom: 5.4,
+        pitch: is3DMode ? 68 : 0,
+        bearing: is3DMode ? -20 : 0,
+        duration: 1100
+      });
+      return;
+    }
+
+    void Promise.all(groups.map(async ({ sourceId, file }) => {
+      let collection = geoJsonCacheRef.current.get(file);
+      if (!collection) {
+        const response = await fetch(`${import.meta.env.BASE_URL}data/clues_json_por_nivel/clues_${file}.json`);
+        if (!response.ok) throw new Error(`No se pudo cargar el catálogo ${file}.`);
+        collection = await response.json();
+        geoJsonCacheRef.current.set(file, collection);
+      }
+
+      return {
+        sourceId,
+        collection: {
+          ...collection,
+          features: collection.features.filter((feature: { properties?: Record<string, unknown> }) =>
+            entidadesSeleccionadas.some((entidad) => normalizeMapEntity(entidad) === normalizeMapEntity(feature.properties?.entidad)) &&
+            (municipiosSeleccionados.length === 0 || municipiosSeleccionados.some((municipio) =>
+              normalizeMapEntity(municipio) === normalizeMapEntity(feature.properties?.municipio)
+            ))
+          )
+        }
+      };
+    })).then((filteredGroups) => {
+      if (requestId !== entityFilterRequestRef.current) return;
+      const filteredCounts = { total: 0, primerNivel: 0, segundoNivel: 0, tercerNivel: 0, otros: 0 };
+      const coordinates: [number, number][] = [];
+      filteredGroups.forEach(({ sourceId, collection }) => {
+        const source = map.getSource(sourceId) as maplibregl.GeoJSONSource | undefined;
+        source?.setData(collection);
+        collection.features.forEach((feature: { properties?: Record<string, unknown> }) => {
+          filteredCounts.total++;
+          switch (String(feature.properties?.nivel_atencion ?? '').toUpperCase()) {
+            case 'PRIMER NIVEL':
+              filteredCounts.primerNivel++;
+              break;
+            case 'SEGUNDO NIVEL':
+              filteredCounts.segundoNivel++;
+              break;
+            case 'TERCER NIVEL':
+              filteredCounts.tercerNivel++;
+              break;
+            default:
+              filteredCounts.otros++;
+          }
+        });
+        collection.features.forEach((feature: { geometry?: { coordinates?: unknown } }) => {
+          const point = feature.geometry?.coordinates;
+          if (Array.isArray(point) && typeof point[0] === 'number' && typeof point[1] === 'number') {
+            coordinates.push([point[0], point[1]]);
+          }
+        });
+      });
+      setClueCounts(filteredCounts);
+      if (coordinates.length > 0) {
+        const selectedEntities = Array.from(new Set(entidadesSeleccionadas.map(normalizeMapEntity)));
+        if (selectedEntities.length === 1 && municipiosSeleccionados.length === 0) {
+          const median = (values: number[]) => {
+            const sorted = [...values].sort((first, second) => first - second);
+            return sorted[Math.floor(sorted.length / 2)];
+          };
+          map.flyTo({
+            center: [median(coordinates.map(([longitude]) => longitude)), median(coordinates.map(([, latitude]) => latitude))],
+            zoom: 6.8,
+            pitch: is3DMode ? 68 : 0,
+            bearing: is3DMode ? -20 : 0,
+            duration: 1200
+          });
+        } else {
+          const bounds = new maplibregl.LngLatBounds(coordinates[0], coordinates[0]);
+          coordinates.slice(1).forEach((coordinate) => bounds.extend(coordinate));
+          map.fitBounds(bounds, {
+            padding: { top: 90, right: 90, bottom: 150, left: 90 },
+            maxZoom: municipiosSeleccionados.length > 0 ? 12 : 8,
+            duration: 1200
+          });
+        }
+      }
+    }).catch((error: unknown) => console.error('Error aplicando filtro por entidades:', error));
+  }, [entidadesSeleccionadas, municipiosSeleccionados, mapStyleRevision]);
 
   useEffect(() => {
     selectedUnitMarkerRef.current?.remove();

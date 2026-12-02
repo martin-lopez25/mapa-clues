@@ -7,10 +7,20 @@ import { MapSearchLocation, UnidadMedica, UserCoordinates, GpsStatus } from './t
 import { calcularDistanciaHaversineKm, formatearDistancia } from './data/unidadesMedicas.ts';
 import { findStaticCluesNear, searchStaticClues } from './data/cluesStaticSearch.ts';
 
+const normalizeEntity = (entity: string) => {
+  const normalized = entity.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+  const aliases: Record<string, string> = { HRAES: 'CHIAPAS', IMIEM: 'MEXICO' };
+  return aliases[normalized] ?? normalized;
+};
+
 export default function App() {
   const [searchTerm, setSearchTerm] = useState('');
 
   const [unidades, setUnidades] = useState<UnidadMedica[]>([]);
+  const [entidades, setEntidades] = useState<string[]>([]);
+  const [entidadesSeleccionadas, setEntidadesSeleccionadas] = useState<string[]>([]);
+  const [municipios, setMunicipios] = useState<string[]>([]);
+  const [municipiosSeleccionados, setMunicipiosSeleccionados] = useState<string[]>([]);
   const [selectedUnit, setSelectedUnit] = useState<UnidadMedica | null>(null);
   const [detailModalUnit, setDetailModalUnit] = useState<UnidadMedica | null>(null);
   const [searchLocation, setSearchLocation] = useState<MapSearchLocation | null>(null);
@@ -22,6 +32,72 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'todos' | 'cercanas'>('todos');
   const [isLoading, setIsLoading] = useState(false);
   const [globeIntroComplete, setGlobeIntroComplete] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${import.meta.env.BASE_URL}api/clues/entidades`)
+      .then((response) => {
+        if (!response.ok) throw new Error('No se pudo cargar la lista de entidades.');
+        return response.json();
+      })
+      .then((data: { entidades?: string[] }) => {
+        if (active) setEntidades(data.entidades ?? []);
+      })
+      .catch((error: unknown) => console.error('Error cargando entidades:', error));
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (entidadesSeleccionadas.length === 0) {
+      setMunicipios([]);
+      setMunicipiosSeleccionados([]);
+      return () => {
+        active = false;
+      };
+    }
+
+    const params = new URLSearchParams();
+    entidadesSeleccionadas.forEach((entidad) => params.append('entidad', entidad));
+    fetch(`${import.meta.env.BASE_URL}api/clues/municipios?${params.toString()}`)
+      .then((response) => {
+        if (!response.ok) throw new Error('No se pudo cargar la lista de municipios.');
+        return response.json();
+      })
+      .then((data: { municipios?: string[] }) => {
+        if (active) setMunicipios(data.municipios ?? []);
+      })
+      .catch((error: unknown) => {
+        console.error('Error cargando municipios:', error);
+        if (active) setMunicipios([]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [entidadesSeleccionadas]);
+
+  const handleEntitiesChange = useCallback((nextEntities: string[]) => {
+    setEntidadesSeleccionadas(nextEntities);
+    setMunicipiosSeleccionados([]);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedUnit) return;
+    const matchesEntity = entidadesSeleccionadas.length === 0 || entidadesSeleccionadas.some(
+      (entidad) => normalizeEntity(entidad) === normalizeEntity(selectedUnit.entidad)
+    );
+    const matchesMunicipality = municipiosSeleccionados.length === 0 || municipiosSeleccionados.some(
+      (municipio) => normalizeEntity(municipio) === normalizeEntity(selectedUnit.municipio)
+    );
+    if (!matchesEntity || !matchesMunicipality) {
+      setSelectedUnit(null);
+      setDetailModalUnit(null);
+    }
+  }, [entidadesSeleccionadas, municipiosSeleccionados, selectedUnit]);
 
   const handleSelectUnit = useCallback((unidad: UnidadMedica) => {
     setSelectedUnit(unidad);
@@ -58,6 +134,8 @@ export default function App() {
           longitud: userLocation.longitud.toString(),
           limite: '30'
         });
+        entidadesSeleccionadas.forEach((entidad) => params.append('entidad', entidad));
+        municipiosSeleccionados.forEach((municipio) => params.append('municipio', municipio));
         let list: UnidadMedica[];
         try {
           const res = await fetch(`${import.meta.env.BASE_URL}api/unidades/cercanas?${params.toString()}`);
@@ -77,14 +155,26 @@ export default function App() {
             (u: UnidadMedica) =>
               u.clues.toLowerCase().includes(q) ||
               u.nombre_unidad.toLowerCase().includes(q) ||
-              u.direccion.toLowerCase().includes(q) ||
-              u.municipio.toLowerCase().includes(q)
+              u.direccion.toLowerCase().includes(q)
           );
+        }
+
+        if (entidadesSeleccionadas.length > 0) {
+          list = list.filter((unidad) => entidadesSeleccionadas.some(
+            (entidad) => normalizeEntity(entidad) === normalizeEntity(unidad.entidad)
+          ));
+        }
+        if (municipiosSeleccionados.length > 0) {
+          list = list.filter((unidad) => municipiosSeleccionados.some(
+            (municipio) => normalizeEntity(municipio) === normalizeEntity(unidad.municipio)
+          ));
         }
 
         setUnidades(list);
       } else {
         const params = new URLSearchParams({ buscar: searchTerm.trim(), limit: '10' });
+        entidadesSeleccionadas.forEach((entidad) => params.append('entidad', entidad));
+        municipiosSeleccionados.forEach((municipio) => params.append('municipio', municipio));
         let data: { unidades: UnidadMedica[]; origen: MapSearchLocation | null };
         try {
           const res = await fetch(`${import.meta.env.BASE_URL}api/clues/busqueda?${params.toString()}`);
@@ -93,9 +183,22 @@ export default function App() {
           }
           data = await res.json();
         } catch {
-          data = await searchStaticClues(searchTerm.trim());
+          data = await searchStaticClues(searchTerm.trim(), {
+            entidades: entidadesSeleccionadas,
+            municipios: municipiosSeleccionados
+          });
         }
         let list = data.unidades || [];
+        if (entidadesSeleccionadas.length > 0) {
+          list = list.filter((unidad) => entidadesSeleccionadas.some(
+            (entidad) => normalizeEntity(entidad) === normalizeEntity(unidad.entidad)
+          ));
+        }
+        if (municipiosSeleccionados.length > 0) {
+          list = list.filter((unidad) => municipiosSeleccionados.some(
+            (municipio) => normalizeEntity(municipio) === normalizeEntity(unidad.municipio)
+          ));
+        }
         setSearchLocation(data.origen ?? null);
 
         // Si el usuario tiene ubicación obtenida, adjuntarle distancia calculada
@@ -125,7 +228,7 @@ export default function App() {
     } finally {
       setIsLoading(false);
     }
-  }, [activeTab, userLocation, searchTerm]);
+  }, [activeTab, userLocation, searchTerm, entidadesSeleccionadas, municipiosSeleccionados]);
 
   // Actualizar resultados al cambiar filtros o modo con debounce
   useEffect(() => {
@@ -193,6 +296,8 @@ export default function App() {
         {globeIntroComplete && <>
           <Map3DContainer
             unidades={unidades}
+            entidadesSeleccionadas={entidadesSeleccionadas}
+            municipiosSeleccionados={municipiosSeleccionados}
             selectedUnit={selectedUnit}
             onSelectUnit={handleOpenUnitDetails}
             onSelectMapUnit={handleSelectUnit}
@@ -210,6 +315,12 @@ export default function App() {
               isLoading={isLoading}
               searchLocation={searchLocation}
               onSelectUnit={handleSelectUnit}
+              entidades={entidades}
+              entidadesSeleccionadas={entidadesSeleccionadas}
+              onEntidadesChange={handleEntitiesChange}
+              municipios={municipios}
+              municipiosSeleccionados={municipiosSeleccionados}
+              onMunicipiosChange={setMunicipiosSeleccionados}
             />
           </div>
         </>}
